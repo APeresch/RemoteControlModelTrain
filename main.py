@@ -31,7 +31,9 @@ wlan.active(True)
 wlan.connect(SSID, PASSWORD)
 
 # Enable Wi-Fi Chip Power Saving
+#wlan.config(pm=network.WLAN.PM_NONE)
 wlan.config(pm=network.WLAN.PM_POWERSAVE)
+
 
 while not wlan.isconnected():
     time.sleep(0.5)
@@ -58,6 +60,10 @@ tcp_server.setblocking(False)
 
 print("System Ready! Listening for MAC discovery and TCP clients...")
 
+t2 = 0
+t1 = 0
+count = 0
+
 while True:
     # --- Check for UDP MAC Discovery Ping ---
     try:
@@ -82,22 +88,30 @@ while True:
             
         print("Authentication SUCCESSFUL! Starting stream...")
         
+        wlan.config(pm=network.WLAN.PM_PERFORMANCE)
+        
         # Data Streaming Loop
         try:
             while True:
                 if sensor:
                     accel_x, accel_y, accel_z = sensor.read_acceleration()
                     heading, roll, pitch = sensor.read_euler()
-                    
+                    t2 = t1
+                    t1 = time.ticks_ms()
+                    count = count + 1
                     data_str = (
                         f"Accel -> X: {accel_x:6.2f} | Y: {accel_y:6.2f} | Z: {accel_z:6.2f}\n"
                         f"Pose  -> H: {heading:6.2f} | R: {roll:6.2f} | P: {pitch:6.2f}\n"
+                        f"SleepTime  -> {t1-t2} s \n"
+                        f"Packet Count -> {count} \n"
                     )
-                    conn.send(data_str.encode("utf-8"))
-                #time.sleep(0.5)
+                    #conn.send(data_str.encode("utf-8"))
+                    conn.sendall(data_str.encode("utf-8"))
+                time.sleep(0.5)
                 #machine.lightsleep(500)
         except Exception as err:
             print(f"Client stream disconnected: {err}")
+            wlan.config(pm=network.WLAN.PM_POWERSAVE)
         finally:
             conn.close()
             
@@ -107,10 +121,10 @@ while True:
     #wlan.disconnect()
     #wlan.active(False)
     #wlan.deinit()
-    t1 = time.ticks_ms()
-    machine.lightsleep(500)
+    #t1 = time.ticks_ms()
+    # machine.lightsleep(500)
     time.sleep(0.5)
-    t2 = time.ticks_ms()
-    print(f"Sleep Time: {t2-t1}")
+    #t2 = time.ticks_ms()
+    #print(f"Sleep Time: {t2-t1}")
 
         

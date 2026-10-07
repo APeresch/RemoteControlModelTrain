@@ -5,7 +5,7 @@ import time
 
 # ================= CONFIGURATION =================
 # Insert your Pico 2 W MAC address here (UPPERCASE with colons)
-TARGET_MAC = "88:A2:9E:D1:C8:2B"  # Check Thonny output on Pico for exact MAC
+TARGET_MAC = "88:A2:9E:D1:C8:2B" 
 SHARED_SECRET = b"BernEul3Ro5enquarzL!n"
 
 UDP_DISCOVERY_PORT = 5001
