@@ -1,74 +1,116 @@
-from machine import I2C, Pin
-import time
-from bno055 import BNO055
 import socket
 import network
+import time
+import ubinascii
+#import uhashlib
+#import hmac
+from machine import I2C, Pin
+from bno055 import BNO055
+import authenticate_fcns
 
+# ================= CONFIGURATION =================
+SSID = "Magenta-APS"
+PASSWORD = "PIist=3,14159"
+SHARED_SECRET = b"BernEul3Ro5enquarzL!n" # Must match PC
+UDP_DISCOVERY_PORT = 5001
+TCP_DATA_PORT = 5000
+# =================================================
 
-# Initialize I2C bus 0 on Pico 2 W (GP4 = SDA, GP5 = SCL)
+# 1. Initialize Sensor
 i2c = I2C(1, scl=Pin(7), sda=Pin(6), freq=400000)
-
-print("Initializing BNO055 sensor...")
 try:
     sensor = BNO055(i2c)
-    print("BNO055 successfully initialized!")
+    print("BNO055 initialized.")
 except Exception as e:
-    print(f"Initialization failed: {e}")
+    print(f"BNO055 Error: {e}")
     sensor = None
 
-
-# 1. Connect to Wi-Fi
-SSID = "asdfasdf"
-PASSWORD = "adfasdf"
-
+# 2. Connect Wi-Fi
 wlan = network.WLAN(network.STA_IF)
 wlan.active(True)
 wlan.connect(SSID, PASSWORD)
 
-print("Connecting to Wi-Fi...")
+# Enable Wi-Fi Chip Power Saving
+wlan.config(pm=network.WLAN.PM_POWERSAVE)
+
 while not wlan.isconnected():
     time.sleep(0.5)
 
 pico_ip = wlan.ifconfig()[0]
-print(f"Connected! Pico IP Address: {pico_ip}")
+mac_raw = wlan.config('mac')
+mac_str = ubinascii.hexlify(mac_raw, ':').decode().upper()
+print(f"Wi-Fi Connected! IP: {pico_ip} | MAC: {mac_str}")
 
-# 2. Start TCP Server
-server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server_socket.bind(("0.0.0.0", 5000))
-server_socket.listen(1)
+# 3. Setup UDP Listener (For IP Discovery)
+udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+udp_sock.bind(("0.0.0.0", UDP_DISCOVERY_PORT))
+udp_sock.setblocking(False)
 
-print("Listening for incoming PC connection on port 5000...")
+# 4. Setup TCP Server
+tcp_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+tcp_server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+tcp_server.bind(("0.0.0.0", TCP_DATA_PORT))
+tcp_server.listen(1)
+tcp_server.setblocking(False)
 
 
-if sensor:
-    print("Reading data... Press Ctrl+C to stop.")
-    conn, addr = server_socket.accept()
-    print(f"PC connected from: {addr}")
-    
+
+print("System Ready! Listening for MAC discovery and TCP clients...")
+
+while True:
+    # --- Check for UDP MAC Discovery Ping ---
     try:
-        while True:
-            # Read acceleration data (m/s^2)
-            accel_x, accel_y, accel_z = sensor.read_acceleration()
-                
-            # Read absolute pose / orientation (Euler angles in degrees)
-            heading, roll, pitch = sensor.read_euler()
-                
-            # Print formatted data to the Thonny IDE Shell
-            data_str_accel = f"Accel (m/s^2) -> X: {accel_x:6.2f} | Y: {accel_y:6.2f} | Z: {accel_z:6.2f}"
-            data_str_absPose = f"Absolute Pose -> Heading: {heading:6.2f}° | Roll: {roll:6.2f}° | Pitch: {pitch:6.2f}°"
-            data_str_socket = data_str_accel + "\n" + data_str_absPose + "\n"
-            print(data_str_accel) # Thonny shell print
-            print(data_str_absPose) # Thonny shell print
-            print("-" * 55)
-            conn.send(data_str_socket.encode("utf-8")) # Wifi packet send
+        data, addr = udp_sock.recvfrom(1024)
+        msg = data.decode("utf-8", "ignore").strip()
+        if msg == f"WHO_HAS:{mac_str}":
+            print(f"Discovery request received from {addr}. Replying with IP...")
+            udp_sock.sendto(f"HERE_I_AM:{pico_ip}".encode("utf-8"), addr)
+    except OSError:
+        pass  # Non-blocking read timeout (no packet)
+
+    # --- Check for TCP Client Connections ---
+    try:
+        conn, addr = tcp_server.accept()
+        print(f"TCP connection attempt from {addr}")
+        
+        # Authenticate PC
+        if not authenticate_fcns.authenticate_client(conn, SHARED_SECRET):
+            print("Authentication FAILED! Dropping client.")
+            conn.close()
+            continue
             
-            time.sleep(0.5)
+        print("Authentication SUCCESSFUL! Starting stream...")
         
-    except Exception as e:
-        print(f"Error: {e}")
-        
-    finally:
-        conn.close()
+        # Data Streaming Loop
+        try:
+            while True:
+                if sensor:
+                    accel_x, accel_y, accel_z = sensor.read_acceleration()
+                    heading, roll, pitch = sensor.read_euler()
+                    
+                    data_str = (
+                        f"Accel -> X: {accel_x:6.2f} | Y: {accel_y:6.2f} | Z: {accel_z:6.2f}\n"
+                        f"Pose  -> H: {heading:6.2f} | R: {roll:6.2f} | P: {pitch:6.2f}\n"
+                    )
+                    conn.send(data_str.encode("utf-8"))
+                #time.sleep(0.5)
+                #machine.lightsleep(500)
+        except Exception as err:
+            print(f"Client stream disconnected: {err}")
+        finally:
+            conn.close()
+            
+    except OSError:
+        pass  # Non-blocking accept timeout (no connection)
+    
+    #wlan.disconnect()
+    #wlan.active(False)
+    #wlan.deinit()
+    t1 = time.ticks_ms()
+    machine.lightsleep(500)
+    time.sleep(0.5)
+    t2 = time.ticks_ms()
+    print(f"Sleep Time: {t2-t1}")
 
         
